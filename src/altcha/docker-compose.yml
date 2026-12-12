@@ -1,0 +1,133 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # ALTCHA Service (epicsoft) 0.7.1 protects
+    # your own web forms with ALTCHA proof-of-
+    # work challenges: it serves the widget,
+    # issues and verifies challenges for any
+    # number of sites, and is managed in a small
+    # web UI. Packaged unmodified from the
+    # upstream author's official Docker Hub
+    # image epicsoft/altcha:0.7.1, version-
+    # pinned for amd64 and arm64 (verified from
+    # the Docker Hub API), not latest. One
+    # container with a built-in SQLite database;
+    # no external database is needed. This
+    # service is by epicsoft LLC and is not
+    # affiliated with or endorsed by the ALTCHA
+    # project; it uses the MIT licensed altcha
+    # widget and altcha-lib. Licence: MIT
+    # (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); the ALTCHA and
+    # epicsoft names belong to their owners and
+    # are not used to endorse this package.
+    image: epicsoft/altcha:0.7.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the whole app data folder is
+    # /data inside the container (the SQLite
+    # database altcha.db with your sites, spent
+    # challenge nonces and statistics, plus the
+    # two generated secret files below). Privacy:
+    # deleting the app data folder deletes the
+    # sites, statistics and secret files
+    # together. The secret files let anyone who
+    # reads them sign in as administrator or
+    # forge challenges, so protect backups of
+    # this folder and restrict access to it.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__:/data
+    # Two ports, as upstream designs it: the
+    # admin web UI on http://<NAS>:18966/
+    # (8081 inside the container) and the public
+    # form port on http://<NAS>:19066/ (8080
+    # inside; widget, challenge and verify for
+    # your forms). Authentication, verified
+    # live: there is no fixed default password.
+    # On first start a random administrator
+    # password is generated into
+    # admin-password.txt in the app data folder
+    # (mode 600); sign in as user "admin" with
+    # that password, and change it by replacing
+    # the file's contents and restarting the
+    # app. Keep the admin port 18966 on your
+    # trusted LAN only and never forward it to
+    # the internet. The public port is meant to
+    # be reached by your form visitors through
+    # your own domain and TLS reverse proxy;
+    # both ports themselves are unencrypted
+    # HTTP, so do not expose them directly.
+    ports:
+      - "18966:8081"
+      - "19066:8080"
+    # No secret is written in this file: the
+    # administrator password and the HMAC secret
+    # that signs challenges are generated on
+    # first start into the app data folder (see
+    # the entrypoint below) and read back from
+    # those files. Third-party API disclosure:
+    # this package configures no SMTP server and
+    # no Notifuse account, so the mail-a-form
+    # (/submit) and newsletter (/subscribe)
+    # endpoints stay off and the service sends
+    # nothing to third-party APIs; there is no
+    # telemetry, analytics or update check. Your
+    # visitors' browsers fetch the widget and
+    # challenges from the public port, and your
+    # own backend may call /verify.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - ADMIN_USERNAME=admin
+      - ADMIN_PASSWORD_FILE=/data/admin-password.txt
+      - HMAC_SECRET_FILE=/data/hmac-secret.txt
+    # Runs as unprivileged uid/gid 1000, the
+    # upstream image's own node user. Every
+    # write (SQLite database and the generated
+    # secret files) is inside the mount above,
+    # so no root operation is needed. No
+    # privileged mode, host networking, devices
+    # or docker socket are needed.
+    user: "1000:1000"
+    # First-start secret generation: if the
+    # administrator password file or the HMAC
+    # secret file is missing or empty, generate
+    # a random one (mode 600) in the app data
+    # folder; existing files are kept, so the
+    # password you set and the challenges in
+    # flight survive restarts. Then start the
+    # upstream server unchanged.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        if [ ! -s /data/admin-password.txt ]; then
+          umask 077
+          od -An -N18 -tx1 /dev/urandom | tr -d ' \n' > /data/admin-password.txt
+          echo >> /data/admin-password.txt
+          umask 022
+        fi
+        if [ ! -s /data/hmac-secret.txt ]; then
+          umask 077
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /data/hmac-secret.txt
+          echo >> /data/hmac-secret.txt
+          umask 022
+        fi
+        chmod 600 /data/admin-password.txt /data/hmac-secret.txt
+        exec node /app/src/server.js
+    # Healthcheck: BusyBox wget is in the image;
+    # it probes the upstream /healthz endpoint
+    # on the admin listener at loopback port
+    # 8081, which answers without sign-in.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+x-app-meta:
+  web:
+    port: 18966
+    protocol: http
